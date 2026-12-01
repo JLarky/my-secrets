@@ -12,7 +12,7 @@ export const SECURITY_HEADERS = {
 };
 
 /** `script` is a same-origin module URL (e.g. '/hash.js'); inline scripts stay blocked by the CSP. */
-export function page(title: string, body: string, status = 200, script?: string) {
+export function page(title: string, body: string, status = 200, script?: string, refreshSeconds?: number) {
   const headers: Record<string, string> = { ...SECURITY_HEADERS };
   if (script) headers['Content-Security-Policy'] = headers['Content-Security-Policy'].replace("default-src 'none'", "default-src 'none'; script-src 'self'");
   const html = `<!doctype html>
@@ -20,7 +20,7 @@ export function page(title: string, body: string, status = 200, script?: string)
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
+<meta name="robots" content="noindex">${refreshSeconds ? `\n<meta http-equiv="refresh" content="${refreshSeconds}">` : ''}
 <title>${esc(title)} · Keyring approver</title>
 <style>
   :root { color-scheme: light dark; --bg:#f6f7f9; --card:#fff; --fg:#16181d; --muted:#5d6470; --line:#dde1e7; --accent:#2f5fd0; --bad:#b42318; }
@@ -41,6 +41,15 @@ export function page(title: string, body: string, status = 200, script?: string)
   .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; justify-content:space-between; }
   .empty { border:1px dashed var(--line); border-radius:8px; padding:20px; text-align:center; color:var(--muted); margin-top:16px; }
   code { font-family: ui-monospace, monospace; }
+  .code { font: 700 2rem/1.2 ui-monospace, monospace; letter-spacing: .08em; text-align:center; padding:16px; border:2px solid var(--accent); border-radius:10px; margin:16px 0; }
+  ul.reqs { list-style:none; padding:0; margin:16px 0 0; }
+  ul.reqs li { border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin-bottom:8px; }
+  ul.reqs a { color:var(--accent); font-weight:600; text-decoration:none; }
+  dl { display:grid; grid-template-columns:auto 1fr; gap:4px 12px; margin:0; }
+  dt { color:var(--muted); } dd { margin:0; word-break:break-all; }
+  .actions { display:flex; gap:8px; flex-wrap:wrap; }
+  button.danger { background:var(--bad); }
+  .pill { font-size:.8rem; padding:1px 8px; border-radius:99px; border:1px solid var(--line); color:var(--muted); }
 </style>
 </head>
 <body><main><div class="card">${body}</div></main>${script ? `<script type="module" src="${esc(script)}"></script>` : ''}</body>
