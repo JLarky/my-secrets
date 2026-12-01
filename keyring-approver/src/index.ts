@@ -1,4 +1,5 @@
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
+import { appEnv } from './env.js';
 import { esc, page } from './html.js';
 import { verifyPassword } from './password.js';
 import { currentSession, endSession, sameOrigin, sessionSecret, startSession } from './session.js';
@@ -6,7 +7,7 @@ import { currentSession, endSession, sameOrigin, sessionSecret, startSession } f
 // Vercel's Hono preset deploys this default export as one function.
 const app = new Hono();
 
-const configured = () => Boolean(process.env.ADMIN_PASSWORD_HASH && sessionSecret());
+const configured = (c: Context) => Boolean(appEnv(c).ADMIN_PASSWORD_HASH && sessionSecret(c));
 
 function loginPage(error?: string, status = 200) {
   return page(
@@ -59,10 +60,10 @@ app.get('/hash', () =>
 app.get('/login', async (c) => ((await currentSession(c)) ? c.redirect('/dashboard', 303) : loginPage()));
 
 app.post('/login', sameOrigin, async (c) => {
-  if (!configured()) return loginPage('Login is disabled: the server is not configured yet.', 503);
+  if (!configured(c)) return loginPage('Login is disabled: the server is not configured yet.', 503);
   const form = await c.req.parseBody();
   const password = typeof form.password === 'string' ? form.password : '';
-  if (password && password.length <= 1024 && verifyPassword(password, process.env.ADMIN_PASSWORD_HASH!)) {
+  if (password && password.length <= 1024 && verifyPassword(password, appEnv(c).ADMIN_PASSWORD_HASH!)) {
     await startSession(c);
     return c.redirect('/dashboard', 303);
   }
