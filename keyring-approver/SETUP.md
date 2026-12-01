@@ -62,7 +62,7 @@ Open `https://<your-app>.vercel.app/hash` on your phone or laptop. Everything on
 
 Offline alternative from a checkout of this repo: run `npm install` in this folder, then `npm run -s hash-password`. Type the password and press Ctrl-D.
 
-Store `KEYRING_ROOT_KEY` only in Vercel. If you lose it, every keyring it unlocks is unrecoverable (see [Rotation](#rotation-and-recovery)). If you're worried about losing it, a copy in your password manager is reasonable.
+Keep `KEYRING_ROOT_KEY` **only** in Vercel, with no copy anywhere else: every copy is another place it can leak from. You never need it back. If it's lost, [rotate it](#rotation-and-recovery) and re-create the keyrings.
 
 ### 1.4 Add the environment variables
 
@@ -88,7 +88,7 @@ Environment variables only apply to **new** deployments, so redeploy afterwards:
 ### 1.6 Check that it works
 
 - Go to `https://<your-app>.vercel.app/login`. A wrong password should show "Wrong password.", and the right one should open an empty **Unlock requests** dashboard.
-- The session lasts 2 hours. There is no lockout, so the password's strength is what protects you.
+- The session lasts 2 hours. Failed sign-ins are limited to 5 per IP per 15 minutes and 50 overall per hour. After that, `/login` answers 429 until the window ends.
 
 ---
 

@@ -1,10 +1,10 @@
 import { type Context, Hono } from 'hono';
-import { appEnv } from './env.js';
+import { appEnv, clientIp } from './env.js';
 import { esc, page } from './html.js';
 import { verifyPassword } from './password.js';
 import { currentSession, endSession, sameOrigin, sessionSecret, startSession } from './session.js';
 import { api } from './api.js';
-import { getRequest, putRequest, recentRequests, type UnlockRequest } from './store.js';
+import { getRequest, loginBlockedFor, putRequest, recentRequests, recordLoginFailure, type UnlockRequest } from './store.js';
 
 // Vercel's Hono preset deploys this default export as one function.
 const app = new Hono();
@@ -73,11 +73,20 @@ app.post('/login', sameOrigin, async (c) => {
   const form = await c.req.parseBody();
   const next = safeNext(form.next);
   if (!configured(c)) return loginPage('Login is disabled: the server is not configured yet.', 503, next);
+  const ip = clientIp(c);
+  // Checked before the (slow) argon2id verify, so a blocked caller costs us nothing.
+  const wait = await loginBlockedFor(ip);
+  if (wait > 0) {
+    const res = loginPage(`Too many failed sign-ins. Try again in ${Math.ceil(wait / 60)} min.`, 429, next);
+    res.headers.set('Retry-After', String(wait));
+    return res;
+  }
   const password = typeof form.password === 'string' ? form.password : '';
   if (password && password.length <= 1024 && verifyPassword(password, appEnv(c).ADMIN_PASSWORD_HASH!)) {
     await startSession(c);
     return c.redirect(next, 303);
   }
+  await recordLoginFailure(ip);
   return loginPage('Wrong password.', 401, next);
 });
 

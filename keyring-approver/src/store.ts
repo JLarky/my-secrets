@@ -37,6 +37,33 @@ export async function recentRequests() {
   return reqs.filter((r): r is UnlockRequest => !!r);
 }
 
+// Failed admin logins, counted in fixed windows: per client IP, and across all IPs to cap
+// guessing spread over many addresses. Same best-effort caveat (read-modify-write, no atomic
+// increment): concurrent failures can undercount slightly.
+export const LOGIN_LIMITS = {
+  perIp: { max: 5, windowS: 15 * 60 },
+  global: { max: 50, windowS: 60 * 60 },
+} as const;
+const windowKey = (scope: string, windowS: number) => `login-fail:${scope}:${Math.floor(Date.now() / 1000 / windowS)}`;
+
+/** Seconds until login is allowed again, or 0 if it's allowed now. */
+export async function loginBlockedFor(ip: string) {
+  const now = Date.now() / 1000;
+  for (const [scope, { max, windowS }] of [[`ip:${ip}`, LOGIN_LIMITS.perIp], ['all', LOGIN_LIMITS.global]] as const) {
+    const n = ((await cache().get(windowKey(scope, windowS))) as number | null) ?? 0;
+    if (n >= max) return Math.ceil(windowS - (now % windowS));
+  }
+  return 0;
+}
+
+export async function recordLoginFailure(ip: string) {
+  for (const [scope, { windowS }] of [[`ip:${ip}`, LOGIN_LIMITS.perIp], ['all', LOGIN_LIMITS.global]] as const) {
+    const key = windowKey(scope, windowS);
+    const n = ((await cache().get(key)) as number | null) ?? 0;
+    await cache().set(key, n + 1, { ttl: windowS });
+  }
+}
+
 /**
  * Replay protection: remembers each (machine, nonce) for ttlS seconds. Returns false if it was
  * already seen. Same best-effort caveat as below: no atomic set-if-absent, so two copies racing

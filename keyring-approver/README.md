@@ -24,7 +24,7 @@ Quick reference:
 
 ## Known trade-offs
 - Sessions are stateless signed cookies, so one session can't be revoked on its own (rotate `SESSION_SECRET` instead).
-- There's no failed-login lockout. The argon2id cost (~0.3 s per attempt) is the only thing slowing guessing, so use a long random password.
+- Failed sign-ins are limited to 5 per IP per 15 min and 50 overall per hour (then 429). The overall cap means someone hammering the login can lock you out of *new* sign-ins for up to an hour; existing sessions keep working. Counts live in the Runtime Cache, so they're best effort. Still use a long random password.
 - Pending requests live in Vercel's Runtime Cache, which is ephemeral. "Collect once" is best effort (see PROTOCOL.md).
 
 ## Development
