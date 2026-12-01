@@ -51,7 +51,7 @@ app.get('/hash', () =>
 <button id="hash-copy" class="secondary" type="button" disabled>Copy hash</button>
 
 <h2>Random secret</h2>
-<p class="muted">64 characters (384 bits). Use a fresh one each for SESSION_SECRET and KEYRING_SECRET.</p>
+<p class="muted">64 characters (384 bits). Use a fresh one each for SESSION_SECRET and KEYRING_ROOT_KEY.</p>
 <button id="secret-gen" type="button">Generate</button>
 <output id="secret-out" aria-label="Random secret"></output>
 <button id="secret-copy" class="secondary" type="button" disabled>Copy secret</button>`,

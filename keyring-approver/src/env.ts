@@ -5,8 +5,8 @@ import { env } from 'hono/adapter';
 export type AppEnv = {
   ADMIN_PASSWORD_HASH?: string;
   SESSION_SECRET?: string;
-  /** Scope secret for `keyring` (Sensitive). Rotating it changes every derived keyring secret. */
-  KEYRING_SECRET?: string;
+  /** Root key of the `keyring` scope (Sensitive). Every keyring key is derived from it; rotating it changes them all. */
+  KEYRING_ROOT_KEY?: string;
   /** JSON: {"<machine>": {"sig": "<Ed25519 pub>", "enc": "<X25519 pub>", "ips": ["<ip>"]}} (public keys only). */
   MACHINES?: string;
 };

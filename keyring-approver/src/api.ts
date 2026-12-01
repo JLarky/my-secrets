@@ -2,7 +2,7 @@ import { type Context, Hono } from 'hono';
 import { appEnv, clientIp, machines } from './env.js';
 import {
   MAX_CLOCK_SKEW_MS, NAME_RE, REQUEST_TTL_MS, UNLOCK_WINDOW_MS,
-  deriveKeyringSecret, keyId, randomB64u, requestCode, seal, signingInput, verifySignature, b64u,
+  deriveKeyringKey, rootKeyId, randomB64u, requestCode, seal, signingInput, verifySignature, b64u,
   type ResultBody, type ResultPlaintext, type UnlockAccepted, type UnlockBody,
 } from './protocol.js';
 import { addRecent, claimCollection, claimNonce, getRequest, putRequest } from './store.js';
@@ -86,15 +86,15 @@ api.post('/unlock/:id/result', async (c) => {
     return Date.now() > r.expiresAt ? fail(410, 'expired') : Response.json({ status: 'pending' }, { status: 202, headers: noStore });
   }
   // approved
-  if (!env.KEYRING_SECRET || env.KEYRING_SECRET.length < 32) return fail(503, 'keyring scope not configured');
+  if (!env.KEYRING_ROOT_KEY || env.KEYRING_ROOT_KEY.length < 32) return fail(503, 'keyring scope not configured');
   if (!(await claimCollection(id))) return fail(410, 'already collected');
 
-  const secret = await deriveKeyringSecret(env.KEYRING_SECRET, r.machine, r.name);
+  const keyringKey = await deriveKeyringKey(env.KEYRING_ROOT_KEY, r.machine, r.name);
   const plaintext: ResultPlaintext = {
-    v: 1, id, machine: r.machine, scope: 'keyring', name: r.name, kid: await keyId(env.KEYRING_SECRET),
-    secret: b64u(secret), unlockUntil: Date.now() + UNLOCK_WINDOW_MS,
+    v: 1, id, machine: r.machine, scope: 'keyring', name: r.name, rootKeyId: await rootKeyId(env.KEYRING_ROOT_KEY),
+    keyringKey: b64u(keyringKey), unlockUntil: Date.now() + UNLOCK_WINDOW_MS,
   };
-  secret.fill(0);
+  keyringKey.fill(0);
   const sealed = await seal(machines(c)[r.machine].enc, { id, machine: r.machine, name: r.name }, JSON.stringify(plaintext));
   return Response.json({ status: 'approved', ...sealed }, { headers: noStore });
 });

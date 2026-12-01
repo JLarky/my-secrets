@@ -3,7 +3,7 @@ import { getCache } from '@vercel/functions';
 // Pending unlock requests, kept in Vercel's Runtime Cache: a regional key-value cache shared by
 // all function instances, with TTLs. It is ephemeral (entries can be evicted), which suits
 // requests that only live a couple of minutes. Off Vercel it falls back to an in-memory cache.
-// Holds request metadata only, never secrets: the keyring secret is derived at collection
+// Holds request metadata only, never secrets: the keyring key is derived at collection
 // time and sent sealed to the machine's key.
 
 export type RequestStatus = 'pending' | 'approved' | 'denied';

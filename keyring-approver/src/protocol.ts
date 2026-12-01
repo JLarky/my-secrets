@@ -62,20 +62,26 @@ export async function requestCode(r: { id: string; machine: string; scope: strin
   return `${out.slice(0, 4)}-${out.slice(4)}`;
 }
 
-// ---------- keyring secret derivation (server only) ----------
+// ---------- key derivation ----------
+// Root key (KEYRING_ROOT_KEY, server only) -> keyring key (per machine + keyring name), which
+// becomes secretsd's master key on the machine. The *_id values are short public fingerprints.
 
 async function hkdf(ikm: Bytes, salt: Bytes, info: Bytes, bytes = 32): Promise<Bytes> {
   const key = await subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
   return new Uint8Array(await subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info }, key, bytes * 8));
 }
 
-/** Stable per (scope secret, machine, keyring name). Stored nowhere; rotating the scope secret changes it. */
-export function deriveKeyringSecret(scopeSecret: string, machine: string, name: string) {
-  return hkdf(enc.encode(scopeSecret), enc.encode('kra/keyring/v1'), concat(enc.encode(machine), new Uint8Array([0]), enc.encode(name)));
+/** Keyring key: stable per (root key, machine, keyring name). Stored nowhere; rotating the root key changes all of them. */
+export function deriveKeyringKey(rootKey: string, machine: string, name: string) {
+  return hkdf(enc.encode(rootKey), enc.encode('kra/keyring/v1'), concat(enc.encode(machine), new Uint8Array([0]), enc.encode(name)));
 }
 
-/** Short identifier of the scope secret, so the client can tell when it was rotated. */
-export const keyId = async (scopeSecret: string) => hex(await sha256(enc.encode(`kra-kid\n${scopeSecret}`))).slice(0, 8);
+/** Root key id: the same for every machine; changes only when the root key is rotated. */
+export const rootKeyId = async (rootKey: string) => hex(await sha256(enc.encode(`kra-kid\n${rootKey}`))).slice(0, 8);
+
+/** Keyring key id: differs per machine and keyring name. Computed by the client from the key it received. */
+export const keyringKeyId = async (keyringKey: Bytes) =>
+  hex(await sha256(concat(enc.encode('kra-keyring-key-id\n'), keyringKey))).slice(0, 8);
 
 // ---------- sealing the result to the machine (X25519 + HKDF + AES-256-GCM) ----------
 
@@ -121,7 +127,7 @@ export type UnlockBody = { v: 1; machine: string; ts: number; nonce: string; sco
 export type ResultBody = { v: 1; machine: string; ts: number; nonce: string; id: string };
 export type UnlockAccepted = { id: string; code: string; approveUrl: string; expiresAt: number; clientIp: string };
 export type ResultPlaintext = {
-  v: 1; id: string; machine: string; scope: 'keyring'; name: string; kid: string; secret: string; unlockUntil: number;
+  v: 1; id: string; machine: string; scope: 'keyring'; name: string; rootKeyId: string; keyringKey: string; unlockUntil: number;
 };
 
 export const NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;

@@ -11,13 +11,13 @@ How it fits together: [README.md](README.md). Wire format: [PROTOCOL.md](PROTOCO
 
 ## Before you start
 
-**What you're protecting.** The VPS's keyring (for example the one `cf` stores its credentials in) is encrypted with a key that **never lives on the VPS**. The Vercel app derives that key from `KEYRING_SECRET`. It releases the key only when all three of these hold:
+**What you're protecting.** The VPS's keyring (for example the one `cf` stores its credentials in) is encrypted with a key that **never lives on the VPS**. The Vercel app derives that **keyring key** from a **root key** (`KEYRING_ROOT_KEY`) that exists only on Vercel. It releases the key only when all three of these hold:
 
 1. The request comes from the machine's listed IP.
 2. The request is signed with the machine's private key.
 3. You signed in and approved the request after matching an 8-character code.
 
-**The one rule that makes it work: the VPS must not be able to deploy the server.** Anything that can deploy the app can read `KEYRING_SECRET`. That means a Vercel token, write access to the Git repo Vercel builds from, or a Cloudflare/other token for wherever you host it. So:
+**The one rule that makes it work: the VPS must not be able to deploy the server.** Anything that can deploy the app can read the root key. That means a Vercel token, write access to the Git repo Vercel builds from, or a Cloudflare/other token for wherever you host it. So:
 
 - Don't install the Vercel CLI or a Vercel token on the VPS.
 - Don't give the VPS push access to the deploying repo. Alternatively, turn off automatic builds and deploy by hand after reading the diff (see [step 1.5](#15-harden-the-project)).
@@ -58,11 +58,11 @@ Deploy it once **without any environment variables**. This is safe:
 Open `https://<your-app>.vercel.app/hash` on your phone or laptop. Everything on that page runs in the browser, and nothing you type is sent anywhere.
 
 - **Admin password hash:** choose a long, random admin password and keep it in your password manager. Then enter it twice and copy the `$argon2id$…` string.
-- **Random secret:** click Generate **twice**. The first value is for `SESSION_SECRET` and the second for `KEYRING_SECRET`.
+- **Random secret:** click Generate **twice**. The first value is for `SESSION_SECRET` and the second for `KEYRING_ROOT_KEY`.
 
 Offline alternative from a checkout of this repo: run `npm install` in this folder, then `npm run -s hash-password`. Type the password and press Ctrl-D.
 
-Store `KEYRING_SECRET` only in Vercel. If you lose it, every keyring it unlocks is unrecoverable (see [Rotation](#rotation-and-recovery)). If you're worried about losing it, a copy in your password manager is reasonable.
+Store `KEYRING_ROOT_KEY` only in Vercel. If you lose it, every keyring it unlocks is unrecoverable (see [Rotation](#rotation-and-recovery)). If you're worried about losing it, a copy in your password manager is reasonable.
 
 ### 1.4 Add the environment variables
 
@@ -72,7 +72,7 @@ Go to **Project → Settings → Environment Variables**. Set each one for **Pro
 |---|---|---|
 | `ADMIN_PASSWORD_HASH` | the `$argon2id$…` string | yes |
 | `SESSION_SECRET` | random secret #1 (32+ characters) | yes |
-| `KEYRING_SECRET` | random secret #2 (32+ characters) | yes |
+| `KEYRING_ROOT_KEY` | random secret #2 (32+ characters) | yes |
 | `MACHINES` | added in [step 2.6](#26-register-the-machine-on-the-server) | no (public keys and IPs) |
 
 Environment variables only apply to **new** deployments, so redeploy afterwards: **Deployments → latest → Redeploy**.
@@ -184,13 +184,16 @@ kra: unlock keyring "login" on vps
 After you approve, the first unlock finishes with:
 
 ```
-kra: approved (key id 1a2b3c4d)
+kra: approved (root key 1a2b3c4d, keyring key 5e6f7a8b)
 kra: creating keyring database /home/<you>/.local/share/kra/keyring-login.db
-created /home/<you>/.local/share/kra/keyring-login.db (version …) with the server-owned master key
+created /home/<you>/.local/share/kra/keyring-login.db (version …) with the keyring key as its master key
 kra: keyring "login" unlocked until reboot or `kra lock`
 ```
 
-Later unlocks skip the two "creat…" lines. The key id stays the same until `KEYRING_SECRET` is rotated.
+Later unlocks skip the two "creat…" lines.
+
+- The **root key id** is the same on every machine and changes only when `KEYRING_ROOT_KEY` is rotated.
+- The **keyring key id** differs per machine and keyring name, and stays the same across unlocks. If it ever changes for the same machine, the keyring won't open.
 
 1. Open the link on your phone and sign in.
 2. Check that **the code on the page matches the terminal**, then press **Approve**. If you didn't start the request, or the codes differ, press **Deny**.
@@ -198,7 +201,7 @@ Later unlocks skip the two "creat…" lines. The key id stays the same until `KE
 `kra` then:
 
 - Verifies the result, decrypts the 32-byte secret, and hands it to secretsd through a private FIFO in `$XDG_RUNTIME_DIR/kra`. The secret never goes to disk or onto a command line.
-- On first use, creates `~/.local/share/kra/keyring-login.db` (mode 600) with that secret as its master key. This happens under the same single approval.
+- On first use, creates `~/.local/share/kra/keyring-login.db` (mode 600) with the keyring key as its master key. This happens under the same single approval.
 - Starts secretsd on the session bus, detached, and logs to `~/.local/share/kra/secretsd.log`.
 
 **Without a terminal (agents, scripts).** `kra unlock` blocks while it waits for approval, so whoever runs it has to read the code out while it's still waiting. Run it detached and read the code from a log:
@@ -253,8 +256,8 @@ While the keyring is locked, `cf` commands fail with a keyring error and leave `
 | `kra unlock` | one approval → unlocked **until `kra lock` or reboot** |
 | `kra unlock --minutes 60` | same, but locks itself after 60 minutes |
 | `kra lock` | stops secretsd; the keyring is locked again |
-| `kra fetch` | prints the raw secret (base64) to stdout, for scripting. Avoid it unless you need it. |
-| `--name <keyring>` | works with all of the above (default `login`); each name has its own database and derived secret |
+| `kra fetch` | prints the raw keyring key (base64) to stdout, for scripting. Avoid it unless you need it. |
+| `--name <keyring>` | works with all of the above (default `login`); each name has its own database and keyring key |
 
 - **After a reboot the keyring is locked** and nothing unlocks it automatically. Run `kra unlock` and approve.
 - **Unlocked means unlocked.** While secretsd runs, any process running as your user can read every item. The approval guards *unlocking*, not individual reads.
@@ -268,9 +271,9 @@ While the keyring is locked, `cf` commands fail with a keyring error and leave `
 | Forgot the admin password | Make a new hash at `/hash`, replace `ADMIN_PASSWORD_HASH`, redeploy. |
 | Sign out all sessions | Replace `SESSION_SECRET`, redeploy. |
 | Machine compromised / retired | Remove it from `MACHINES` and redeploy. Its pending requests then fail with a 403. Also rotate the credentials stored in its keyring (e.g. `cf auth logout` from elsewhere, revoke tokens). |
-| Machine keys lost (`~/.config/kra`) | Move the old folder aside, run `kra init` again with the **same machine name**, update `MACHINES`, redeploy. The keyring still opens, because its secret depends on the machine *name*, not its keys. |
+| Machine keys lost (`~/.config/kra`) | Move the old folder aside, run `kra init` again with the **same machine name**, update `MACHINES`, redeploy. The keyring still opens, because its keyring key depends on the machine *name*, not its keys. |
 | Machine IP changed | Update `ips` in `MACHINES`, redeploy. |
-| Rotate `KEYRING_SECRET` | **Every keyring becomes unopenable.** There's no re-key tool: secretsd refuses to start with the new key. Plan it: copy out what you need while unlocked, `kra lock`, delete `~/.local/share/kra/keyring-<name>.db`, rotate, redeploy, `kra unlock` (creates a fresh DB), then log `cf` in again. |
+| Rotate `KEYRING_ROOT_KEY` | **Every keyring becomes unopenable.** There's no re-key tool: secretsd refuses to start with the new key. Plan it: copy out what you need while unlocked, `kra lock`, delete `~/.local/share/kra/keyring-<name>.db`, rotate, redeploy, `kra unlock` (creates a fresh DB), then log `cf` in again. |
 
 ## Troubleshooting
 
@@ -279,9 +282,9 @@ While the keyring is locked, `cf` commands fail with a keyring error and leave `
 | `unlock request refused (403 not authorized); server sees this machine as X` | Wrong IP in `MACHINES` (use X), unknown machine name, or the keys don't match `MACHINES`. Did you redeploy after editing? |
 | `401 timestamp outside allowed skew` | The VPS clock is off by more than 60 s. Check `timedatectl`. |
 | `401 nonce already used` | The same signed request reached the server twice: a replay, or a proxy retrying it. `kra` uses a fresh nonce for every request, so just run it again. If it keeps happening, find out who else is sending the request. |
-| `503 … not configured` | `KEYRING_SECRET` (or the login variables) are missing or shorter than 32 characters, or you didn't redeploy. |
+| `503 … not configured` | `KEYRING_ROOT_KEY` (or the login variables) are missing or shorter than 32 characters, or you didn't redeploy. |
 | `unlock expired` / request not found on the dashboard | No approval within 120 s, or Vercel's Runtime Cache evicted it. Run `kra unlock` again. |
-| `secretsd exited before reading the key` | See `~/.local/share/kra/secretsd.log`. Usually a missing Python package, or the database was made with a different key (rotated `KEYRING_SECRET`, or a different machine name). |
+| `secretsd exited before reading the key` | See `~/.local/share/kra/secretsd.log`. Usually a missing Python package, or the database was made with a different key (rotated `KEYRING_ROOT_KEY`, or a different machine name). Compare the keyring key id printed by `kra unlock` with earlier runs. |
 | `already unlocked (by another secret service)` | gnome-keyring or similar owns `org.freedesktop.secrets`. Stop or remove it; only one Secret Service can run. |
 | `secret-tool` says the daemon isn't running, but `kra status` says unlocked | The command isn't using your session bus (e.g. under `sudo`, or `DBUS_SESSION_BUS_ADDRESS` is unset). Run it as the keyring's user in a normal login shell. |
 

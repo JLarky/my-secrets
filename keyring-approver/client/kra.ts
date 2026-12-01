@@ -4,21 +4,21 @@
 //   kra init <machine-name> --server https://... [--ip <public IPv4>]
 //                                                   create machine keys + config, print the MACHINES entry
 //   kra fetch [--name login]                        request an unlock, wait for approval, print the
-//                                                   keyring secret (standard base64) on stdout
+//                                                   keyring key (standard base64) on stdout
 //   kra unlock [--name login] [--minutes N]         fetch (one approval) and start secretsd with it;
 //                                                   creates the keyring DB on first use; stays unlocked
 //                                                   until `kra lock` or reboot, or N minutes if given
 //   kra lock | kra status
 //
 // Status and the code to match go to the terminal (stderr and /dev/tty), never stdout.
-// Exit codes: 0 ok, 2 denied/expired/failed. Never prints private keys or the secret except to stdout of `fetch`.
+// Exit codes: 0 ok, 2 denied/expired/failed. Never prints private keys or the keyring key except to stdout of `fetch`.
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  b64u, open, randomB64u, requestCode, signingInput, unb64u, NAME_RE,
+  b64u, keyringKeyId, open, randomB64u, requestCode, signingInput, unb64u, NAME_RE,
   type ResultPlaintext, type Sealed, type UnlockAccepted,
 } from '../src/protocol.ts';
 
@@ -98,8 +98,8 @@ async function signedPost<T>(cfg: Config, key: CryptoKey, path: string, body: ob
   return { status: res.status, data: data as T & { error?: string; clientIp?: string } };
 }
 
-/** Full request → approval → decrypt flow. Returns the 32-byte keyring secret (caller must wipe it). */
-async function requestSecret(name: string): Promise<{ secret: Uint8Array; unlockUntil: number }> {
+/** Full request → approval → decrypt flow. Returns the 32-byte keyring key (caller must wipe it). */
+async function requestKeyringKey(name: string): Promise<{ keyringKey: Uint8Array; unlockUntil: number }> {
   const cfg = loadConfig();
   const sigKey = await subtle.importKey('pkcs8', unb64u(cfg.sigPriv), { name: 'Ed25519' }, false, ['sign']);
   const encKey = await subtle.importKey('pkcs8', unb64u(cfg.encPriv), { name: 'X25519' }, false, ['deriveBits']);
@@ -139,10 +139,10 @@ async function requestSecret(name: string): Promise<{ secret: Uint8Array; unlock
     if (plain.id !== id || plain.machine !== cfg.machine || plain.name !== name || plain.scope !== 'keyring') {
       die('result does not match the request; refusing');
     }
-    const secret = unb64u(plain.secret);
-    if (secret.length !== 32) die('secret has the wrong length');
-    say(`kra: approved (key id ${plain.kid})`);
-    return { secret, unlockUntil: plain.unlockUntil };
+    const keyringKey = unb64u(plain.keyringKey);
+    if (keyringKey.length !== 32) die('keyring key has the wrong length');
+    say(`kra: approved (root key ${plain.rootKeyId}, keyring key ${await keyringKeyId(keyringKey)})`);
+    return { keyringKey, unlockUntil: plain.unlockUntil };
   }
   die('timed out waiting for approval');
 }
@@ -154,13 +154,13 @@ function keyringName() {
 }
 
 async function fetchCmd() {
-  const { secret } = await requestSecret(keyringName());
-  process.stdout.write(Buffer.from(secret).toString('base64') + '\n'); // secretsd expects standard base64
-  secret.fill(0);
+  const { keyringKey } = await requestKeyringKey(keyringName());
+  process.stdout.write(Buffer.from(keyringKey).toString('base64') + '\n'); // secretsd expects standard base64
+  keyringKey.fill(0);
 }
 
 // ---------- local keyring daemon (secretsd) ----------
-// Unlocked = secretsd running on the session bus with the server-derived master key.
+// Unlocked = secretsd running on the session bus with the keyring key as its master key.
 // Locked = not running. By default it stays unlocked until it is stopped (`kra lock`) or the
 // machine reboots (nothing restarts it). With --minutes N it runs under `timeout` and locks itself.
 // The server's `unlockUntil` is advisory and only shown; the local choice decides.
@@ -224,9 +224,9 @@ async function unlockCmd() {
   const minutes = Number(arg('minutes') ?? 0); // optional auto-lock window
   if (!Number.isFinite(minutes) || minutes < 0) die('--minutes must be a positive number');
 
-  const { secret } = await requestSecret(name);
-  const keyB64 = Buffer.from(secret).toString('base64');
-  secret.fill(0);
+  const { keyringKey } = await requestKeyringKey(name);
+  const keyB64 = Buffer.from(keyringKey).toString('base64');
+  keyringKey.fill(0);
   const unlockUntil = minutes > 0 ? Date.now() + minutes * 60_000 : null;
 
   mkdirSync(RUN_DIR, { recursive: true, mode: 0o700 });
