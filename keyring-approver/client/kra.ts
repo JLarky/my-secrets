@@ -4,12 +4,18 @@
 //   kra init <machine-name> --server https://...   create machine keys + config, print the MACHINES entry
 //   kra fetch [--name login]                        request an unlock, wait for approval, print the
 //                                                   keyring secret (standard base64) on stdout
+//   kra unlock [--name login] [--minutes N]         fetch (one approval) and start secretsd with it;
+//                                                   creates the keyring DB on first use; stays unlocked
+//                                                   until `kra lock` or reboot, or N minutes if given
+//   kra lock | kra status
 //
 // Status and the code to match go to the terminal (stderr and /dev/tty), never stdout.
 // Exit codes: 0 ok, 2 denied/expired/failed. Never prints private keys or the secret except to stdout of `fetch`.
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
+import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   b64u, open, randomB64u, requestCode, signingInput, unb64u, NAME_RE,
   type ResultPlaintext, type Sealed, type UnlockAccepted,
@@ -89,10 +95,9 @@ async function signedPost<T>(cfg: Config, key: CryptoKey, path: string, body: ob
   return { status: res.status, data: data as T & { error?: string; clientIp?: string } };
 }
 
-async function fetchSecret() {
+/** Full request → approval → decrypt flow. Returns the 32-byte keyring secret (caller must wipe it). */
+async function requestSecret(name: string): Promise<{ secret: Uint8Array; unlockUntil: number }> {
   const cfg = loadConfig();
-  const name = arg('name') ?? 'login';
-  if (!NAME_RE.test(name)) die('invalid keyring name');
   const sigKey = await subtle.importKey('pkcs8', unb64u(cfg.sigPriv), { name: 'Ed25519' }, false, ['sign']);
   const encKey = await subtle.importKey('pkcs8', unb64u(cfg.encPriv), { name: 'X25519' }, false, ['deriveBits']);
 
@@ -133,15 +138,151 @@ async function fetchSecret() {
     }
     const secret = unb64u(plain.secret);
     if (secret.length !== 32) die('secret has the wrong length');
-    say(`kra: approved (key id ${plain.kid}); unlocked until ${new Date(plain.unlockUntil).toISOString()}`);
-    process.stdout.write(Buffer.from(secret).toString('base64') + '\n'); // secretsd expects standard base64
-    secret.fill(0);
-    return;
+    say(`kra: approved (key id ${plain.kid})`);
+    return { secret, unlockUntil: plain.unlockUntil };
   }
   die('timed out waiting for approval');
 }
 
+function keyringName() {
+  const name = arg('name') ?? 'login';
+  if (!NAME_RE.test(name)) die('invalid keyring name');
+  return name;
+}
+
+async function fetchCmd() {
+  const { secret } = await requestSecret(keyringName());
+  process.stdout.write(Buffer.from(secret).toString('base64') + '\n'); // secretsd expects standard base64
+  secret.fill(0);
+}
+
+// ---------- local keyring daemon (secretsd) ----------
+// Unlocked = secretsd running on the session bus with the server-derived master key.
+// Locked = not running. By default it stays unlocked until it is stopped (`kra lock`) or the
+// machine reboots (nothing restarts it). With --minutes N it runs under `timeout` and locks itself.
+// The server's `unlockUntil` is advisory and only shown; the local choice decides.
+
+const DATA_DIR = process.env.KRA_DATA_DIR ?? join(process.env.XDG_DATA_HOME ?? join(homedir(), '.local/share'), 'kra');
+const SECRETSD_SRC = join(DATA_DIR, 'secretsd');
+const RUN_DIR = join(process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid?.()}`, 'kra');
+const STATE = join(RUN_DIR, 'state.json');
+const CLIENT_DIR = dirname(fileURLToPath(import.meta.url));
+const dbPath = (name: string) => join(DATA_DIR, `keyring-${name}.db`);
+
+/** unlockUntil null = until `kra lock` or reboot. */
+type State = { name: string; pid: number; unlockUntil: number | null };
+const untilText = (st: State) =>
+  st.unlockUntil ? `until ${new Date(st.unlockUntil).toISOString()}` : 'until reboot or `kra lock`';
+
+function daemonUp(): boolean {
+  const r = spawnSync('dbus-send', ['--session', '--print-reply', '--dest=org.freedesktop.DBus', '/',
+    'org.freedesktop.DBus.NameHasOwner', 'string:org.freedesktop.secrets'], { encoding: 'utf8' });
+  return r.status === 0 && r.stdout.includes('boolean true');
+}
+
+function readState(): State | null {
+  try {
+    return JSON.parse(readFileSync(STATE, 'utf8')) as State;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Hands the key to one reader through a private FIFO (mode 600 in XDG_RUNTIME_DIR), so it never
+ * touches disk or a command line. Waits for the reader to open the pipe (non-blocking retries).
+ */
+async function serveKeyOnce(fifo: string, keyB64: string, reader: ChildProcess, what: string, timeoutMs = 20_000) {
+  let exited = false;
+  reader.once('exit', () => (exited = true));
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      const fd = openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK);
+      writeSync(fd, keyB64 + '\n');
+      closeSync(fd);
+      return;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENXIO') throw e;
+      if (exited) die(`${what} exited before reading the key; see ${join(DATA_DIR, 'secretsd.log')}`);
+      if (Date.now() > until) die(`${what} never read the key`);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+}
+
+async function unlockCmd() {
+  const name = keyringName();
+  if (daemonUp()) {
+    const st = readState();
+    return say(`kra: already unlocked${st ? ` (keyring "${st.name}" ${untilText(st)})` : ' (by another secret service)'}`);
+  }
+  if (!existsSync(join(SECRETSD_SRC, 'secretsd', '__main__.py'))) die(`secretsd not installed at ${SECRETSD_SRC}`);
+  const minutes = Number(arg('minutes') ?? 0); // optional auto-lock window
+  if (!Number.isFinite(minutes) || minutes < 0) die('--minutes must be a positive number');
+
+  const { secret } = await requestSecret(name);
+  const keyB64 = Buffer.from(secret).toString('base64');
+  secret.fill(0);
+  const unlockUntil = minutes > 0 ? Date.now() + minutes * 60_000 : null;
+
+  mkdirSync(RUN_DIR, { recursive: true, mode: 0o700 });
+  mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+  const fifo = join(RUN_DIR, `key-${process.pid}.fifo`);
+  if (spawnSync('mkfifo', ['-m', '600', fifo]).status !== 0) die('could not create key pipe');
+  try {
+    if (!existsSync(dbPath(name))) {
+      say(`kra: creating keyring database ${dbPath(name)}`);
+      const init = spawn('python3', ['-I', join(CLIENT_DIR, 'secretsd-init-db.py'), SECRETSD_SRC, dbPath(name), `file:${fifo}`], {
+        stdio: ['ignore', 'inherit', 'inherit'],
+      });
+      const done = new Promise<number | null>((r) => init.on('exit', r));
+      await serveKeyOnce(fifo, keyB64, init, 'database setup');
+      const code = await done;
+      if (code !== 0) die('creating the keyring database failed');
+    }
+
+    const log = openSync(join(DATA_DIR, 'secretsd.log'), 'a', 0o600);
+    const secretsd = ['python3', '-m', 'secretsd', '-F', '-d', dbPath(name), '-k', `file:${fifo}`];
+    // With a window, `timeout` ends secretsd (= locks the keyring) when it's over.
+    const argv = unlockUntil ? ['timeout', '--signal=TERM', String(Math.max(1, Math.floor((unlockUntil - Date.now()) / 1000))), ...secretsd] : secretsd;
+    const d = spawn(argv[0], argv.slice(1), { cwd: SECRETSD_SRC, detached: true, stdio: ['ignore', log, log] });
+    d.unref();
+    await serveKeyOnce(fifo, keyB64, d, 'secretsd');
+    for (let i = 0; i < 50 && !daemonUp(); i++) await new Promise((r) => setTimeout(r, 200));
+    if (!daemonUp()) die(`secretsd did not start; see ${join(DATA_DIR, 'secretsd.log')}`);
+    const st: State = { name, pid: d.pid!, unlockUntil };
+    writeFileSync(STATE, JSON.stringify(st), { mode: 0o600 });
+    say(`kra: keyring "${name}" unlocked ${untilText(st)}${unlockUntil ? ' (auto-locks then; `kra lock` to lock now)' : ''}`);
+  } finally {
+    rmSync(fifo, { force: true });
+  }
+}
+
+function lockCmd() {
+  const st = readState();
+  if (st) {
+    try {
+      process.kill(st.pid, 'SIGTERM'); // secretsd itself, or `timeout`, which forwards it
+    } catch {}
+    rmSync(STATE, { force: true });
+  }
+  for (let i = 0; i < 25 && daemonUp(); i++) spawnSync('sleep', ['0.2']);
+  if (daemonUp()) die('keyring still unlocked (a secret service not started by kra is running)');
+  say('kra: locked');
+}
+
+function statusCmd() {
+  const up = daemonUp();
+  const st = readState();
+  if (!up) return say('kra: locked');
+  say(st ? `kra: keyring "${st.name}" unlocked ${untilText(st)}` : 'kra: a secret service is running, but not one started by kra');
+}
+
 const cmd = process.argv[2];
 if (cmd === 'init') await init();
-else if (cmd === 'fetch') await fetchSecret();
-else die('usage: kra init <machine-name> --server <origin> | kra fetch [--name <keyring>]', 64);
+else if (cmd === 'fetch') await fetchCmd();
+else if (cmd === 'unlock') await unlockCmd();
+else if (cmd === 'lock') lockCmd();
+else if (cmd === 'status') statusCmd();
+else die('usage: kra init <machine> --server <origin> | fetch | unlock [--minutes N] | lock | status   [--name <keyring>]', 64);

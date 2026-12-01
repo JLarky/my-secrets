@@ -45,6 +45,7 @@ Pending requests live in Vercel's Runtime Cache: regional, shared by all instanc
 The cache holds metadata only, never secrets. It has no atomic set-if-absent, so "collect once" is best effort. Two racing polls can both succeed, but the result is useless to anyone without the machine's key.
 
 ## VPS side (`keyring` scope)
-- **secretsd** is the Secret Service daemon, started with `-k exec:client/kra-key.sh`, so its master key **is** the derived secret. Running means unlocked; stopped means locked.
-- `client/secretsd-init-db.py` creates its database once with that master key, because secretsd would otherwise generate a random key of its own.
+- **secretsd** is the Secret Service daemon, and its master key **is** the derived secret. Running means unlocked; stopped means locked.
+- `kra unlock` makes one request and hands the secret to secretsd through a mode-600 FIFO (`-k file:<fifo>`). `client/kra-key.sh` is the alternative `-k exec:` source, for secretsd started by something else.
+- `client/secretsd-init-db.py` creates its database once with that master key (run by `kra unlock` on first use), because secretsd would otherwise generate a random key of its own.
 - `client/secret-tool` is a wrapper that `cf` must use. Stock `secret-tool` exits 1 even when the daemon is down, and `cf` reads exit 1 as "no key, create one", which overwrites its credentials. The wrapper exits 2 for every failure except a genuinely missing item.

@@ -9,23 +9,13 @@ It's a small Hono app on Vercel, out of reach of the VPS's Cloudflare token. The
 - `/dashboard`, `/requests/:id`: pending unlock requests with the code to match, plus Approve and Deny.
 - `/api/v1/unlock`, `/api/v1/unlock/:id/result`: the machine API, signed with each machine's Ed25519 key.
 
-## Vercel project settings
-- Git: `JLarky/my-secrets`, Root Directory `keyring-approver`, production branch `main` (auto-deploy).
-- Preview deployments: disable them, or keep them behind Deployment Protection. Env vars are scoped to Production only.
-- Env vars (Production):
-  - `ADMIN_PASSWORD_HASH` (**Sensitive**): the PHC string from `/hash`.
-  - `SESSION_SECRET` (**Sensitive**): 32+ characters. Rotating it signs everyone out.
-  - `KEYRING_SECRET` (**Sensitive**): 32+ characters (a random secret from `/hash`). Rotating it resets every machine's keyring.
-  - `MACHINES`: public keys and IPs, as printed by `kra init` (not secret).
-- Login is disabled (503) until the first two are set, and unlocks fail (503) until `KEYRING_SECRET` is set.
+## Setup
+[SETUP.md](SETUP.md) walks through the whole thing from scratch: the Vercel project, its environment variables and hardening, then the VPS (packages, secretsd, the `secret-tool` wrapper, `kra init`, first unlock, pointing `cf` at it), plus rotation and troubleshooting.
 
-## VPS setup (keyring scope)
-```sh
-node client/kra.ts init <machine> --server https://<app>.vercel.app   # keys -> ~/.config/kra; prints the MACHINES entry
-python3 -I client/secretsd-init-db.py <secretsd-src> <db> "exec:$PWD/client/kra-key.sh"   # once; needs one approval
-python3 -m secretsd -d <db> -k "exec:$PWD/client/kra-key.sh"   # unlock = start (needs approval); lock = stop
-PATH="$PWD/client:$PATH" CLOUDFLARE_AUTH_USE_KEYRING=true cf …   # cf must use the secret-tool wrapper
-```
+Quick reference:
+- Vercel: Root Directory `keyring-approver`, Production-only env vars `ADMIN_PASSWORD_HASH`, `SESSION_SECRET`, `KEYRING_SECRET` (all **Sensitive**) and `MACHINES` (public keys + IPs from `kra init`).
+- VPS: `kra init <machine> --server https://<app>.vercel.app` once, then `kra unlock` (approve on your phone), `kra status`, `kra lock`.
+- The VPS must not be able to deploy this app (no Vercel token, no push access to the deploying repo, or deploys done by hand).
 
 ## Known trade-offs
 - Sessions are stateless signed cookies, so one session can't be revoked on its own (rotate `SESSION_SECRET` instead).
