@@ -38,6 +38,18 @@ export async function recentRequests() {
 }
 
 /**
+ * Replay protection: remembers each (machine, nonce) for ttlS seconds. Returns false if it was
+ * already seen. Same best-effort caveat as below: no atomic set-if-absent, so two copies racing
+ * in the same instant could both pass; any later replay is rejected.
+ */
+export async function claimNonce(machine: string, nonce: string, ttlS: number) {
+  const key = `nonce:${machine}:${nonce}`;
+  if (await cache().get(key)) return false;
+  await cache().set(key, 1, { ttl: ttlS });
+  return true;
+}
+
+/**
  * Best-effort "collect once": the cache has no atomic set-if-absent, so two simultaneous polls
  * could both succeed. Acceptable: the result is sealed to the machine's key and useless to others.
  */

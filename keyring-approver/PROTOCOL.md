@@ -14,8 +14,9 @@ Reference implementation: [`src/protocol.ts`](src/protocol.ts) (shared), [`src/a
 - Every body has `v: 1`, `machine`, `ts` (ms) and `nonce` (16 random bytes, b64url).
 - The server rejects a request when:
   - the machine is unknown, the source IP (`x-real-ip`) isn't listed, or the signature is bad: **403**, `{error, clientIp}`
-  - `|now − ts| > 60 s`: **401**
-- Nonces are **not** tracked, so a captured request can be replayed within the 60 s window. A replayed `unlock` still needs approval, and a replayed `result` only yields data sealed to the machine.
+  - `|now − ts| > 60 s`, or the nonce was already used by this machine: **401**
+  - the nonce isn't 16–64 b64url characters: **400**
+- After a valid signature, the server remembers `(machine, nonce)` for 3 min, which is longer than the 2 min a signed request can stay within the skew window, and rejects any repeat. This is best-effort: the cache has no atomic set-if-absent, so two copies arriving at the same instant could both pass (see Storage). Even then a replayed `unlock` still needs approval, and a replayed `result` only yields data sealed to the machine.
 
 ## Flow
 1. **`POST /api/v1/unlock`** `{v, machine, ts, nonce, scope: "keyring", name}`
@@ -42,7 +43,7 @@ The plaintext is JSON `{v, id, machine, scope, name, kid, secret (b64url), unloc
 
 ## Storage
 Pending requests live in Vercel's Runtime Cache: regional, shared by all instances, with a TTL of about 10 min. Entries can be evicted, so the client should simply retry.
-The cache holds metadata only, never secrets. It has no atomic set-if-absent, so "collect once" is best effort. Two racing polls can both succeed, but the result is useless to anyone without the machine's key.
+The cache holds metadata and used nonces only, never secrets. It has no atomic set-if-absent, so "collect once" and the nonce check are best effort. Two racing polls can both succeed, but the result is useless to anyone without the machine's key.
 
 ## VPS side (`keyring` scope)
 - **secretsd** is the Secret Service daemon, and its master key **is** the derived secret. Running means unlocked; stopped means locked.

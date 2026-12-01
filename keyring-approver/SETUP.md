@@ -5,7 +5,7 @@ This guide recreates the whole setup:
 - **The approval server**: this app, on Vercel.
 - **One machine**: a headless Linux VPS whose Secret Service keyring is unlocked only after you approve it on your phone.
 
-It was written against Ubuntu 26.04 (arm64), Node 26, Python 3.14 and secretsd commit `1ed5d6e`.
+It was written against Ubuntu 26.04 (arm64), Node 24 and 26, Python 3.14 and secretsd commit `1ed5d6e`. A second VPS was set up from this guide alone to check it.
 
 How it fits together: [README.md](README.md). Wire format: [PROTOCOL.md](PROTOCOL.md).
 
@@ -117,24 +117,29 @@ echo "$DBUS_SESSION_BUS_ADDRESS"      # expect unix:path=/run/user/<uid>/bus (lo
 ```sh
 git clone https://github.com/<you>/my-secrets ~/my-secrets   # read-only clone is enough
 
-# secretsd (Secret Service daemon) pinned to the reviewed commit. Read it: it will hold your secrets.
+# secretsd (Secret Service daemon) pinned to the commit this guide was tested with.
 git clone https://github.com/grawity/secretsd ~/.local/share/kra/secretsd
 git -C ~/.local/share/kra/secretsd checkout 1ed5d6e7029dee4f15dcd6ec5beb69281e984bbf
 ```
+
+secretsd will hold your secrets. It's a small Python program, so read it before you trust it. The pin means you get exactly the code this guide was tested with, not that anyone vouches for it. If an agent sets this up for you, it should tell you whether it reviewed secretsd, not skip the review silently. If you pin a newer commit, review what changed.
 
 `kra` expects secretsd at `~/.local/share/kra/secretsd`. Override it with `KRA_DATA_DIR`, which holds both `secretsd/` and the keyring databases.
 
 ### 2.4 Put `kra` and the `secret-tool` wrapper on PATH
 
 ```sh
+NODE=/usr/bin/node   # a stable path to Node >= 22.18; check with: "$NODE" --version
 mkdir -p ~/.local/bin
 cat > ~/.local/bin/kra <<EOF
 #!/bin/sh
-exec "$(command -v node)" "$HOME/my-secrets/keyring-approver/client/kra.ts" "\$@"
+exec "$NODE" "$HOME/my-secrets/keyring-approver/client/kra.ts" "\$@"
 EOF
 chmod +x ~/.local/bin/kra
 ln -s ~/my-secrets/keyring-approver/client/secret-tool ~/.local/bin/secret-tool
 ```
+
+Set `NODE` to a real Node binary, not a version-manager shim (nvm, fnm, volta, vite-plus…) that may move or change version. `command -v node` often returns such a shim. Your keyring then stops unlocking once the shim breaks.
 
 `~/.local/bin` must come **before** `/usr/bin` on PATH. Ubuntu's `~/.profile` adds it when the directory exists, so log in again, then check:
 
@@ -147,15 +152,15 @@ command -v secret-tool   # must print ~/.local/bin/secret-tool, not /usr/bin/sec
 ### 2.5 Create the machine identity
 
 ```sh
-kra init vps --server https://<your-app>.vercel.app
+kra init vps --server https://<your-app>.vercel.app --ip <public IPv4>
 ```
 
 - The machine name must match `[a-z0-9][a-z0-9._-]{0,63}`. `vps` is just an example.
 - This writes `~/.config/kra/machine.json` with mode 600. It holds the Ed25519 signing key and the X25519 decryption key. Never copy it anywhere or commit it.
-- It prints the public half, for example:
-  `{"vps":{"sig":"…","enc":"…","ips":["<this machine public IP>"]}}`
+- It prints the public half, ready to paste:
+  `{"vps":{"sig":"…","enc":"…","ips":["203.0.113.7"]}}`
 
-To find the IP, use your cloud provider's console or `curl -4 https://ifconfig.me`. If you get it wrong, the first unlock fails with a 403, and that response contains the IP the server actually sees.
+To find the IP, use your cloud provider's console or `curl -4 https://ifconfig.me`. If you leave out `--ip`, `"ips"` is empty and you must fill it in. Otherwise every request gets a 403. If the IP is wrong, the first unlock fails with a 403, and that response contains the IP the server actually sees.
 
 ### 2.6 Register the machine on the server
 
@@ -167,7 +172,7 @@ In Vercel, set `MACHINES` to that JSON with the real IP filled in. Production on
 kra unlock
 ```
 
-It prints something like:
+It prints something like this and waits for up to 2 minutes:
 
 ```
 kra: unlock keyring "login" on vps
@@ -175,6 +180,17 @@ kra: unlock keyring "login" on vps
      approve at: https://<your-app>.vercel.app/requests/…
      (expires in 120 s)
 ```
+
+After you approve, the first unlock finishes with:
+
+```
+kra: approved (key id 1a2b3c4d)
+kra: creating keyring database /home/<you>/.local/share/kra/keyring-login.db
+created /home/<you>/.local/share/kra/keyring-login.db (version …) with the server-owned master key
+kra: keyring "login" unlocked until reboot or `kra lock`
+```
+
+Later unlocks skip the two "creat…" lines. The key id stays the same until `KEYRING_SECRET` is rotated.
 
 1. Open the link on your phone and sign in.
 2. Check that **the code on the page matches the terminal**, then press **Approve**. If you didn't start the request, or the codes differ, press **Deny**.
@@ -185,6 +201,17 @@ kra: unlock keyring "login" on vps
 - On first use, creates `~/.local/share/kra/keyring-login.db` (mode 600) with that secret as its master key. This happens under the same single approval.
 - Starts secretsd on the session bus, detached, and logs to `~/.local/share/kra/secretsd.log`.
 
+**Without a terminal (agents, scripts).** `kra unlock` blocks while it waits for approval, so whoever runs it has to read the code out while it's still waiting. Run it detached and read the code from a log:
+
+```sh
+setsid nohup kra unlock > ~/kra-unlock.log 2>&1 < /dev/null &
+sleep 3; cat ~/kra-unlock.log   # pass on the code + URL now; the request expires in 120 s
+# … after approval:
+cat ~/kra-unlock.log; kra status; rm ~/kra-unlock.log
+```
+
+Delete the log afterwards. It contains nothing secret, but there's no reason to keep request URLs around.
+
 ### 2.8 Smoke test
 
 ```sh
@@ -193,7 +220,9 @@ echo test | secret-tool store --label=kra-test app kra-test
 secret-tool lookup app kra-test                          # prints: test
 secret-tool clear app kra-test
 secret-tool lookup app kra-test; echo "exit $?"          # exit 1 (not found, daemon up)
+stat -c %a ~/.local/share/kra/keyring-login.db ~/.local/share/kra/secretsd.log   # 600 600
 kra lock
+pgrep -fa 'python3 -m secretsd' || echo "secretsd stopped"   # secretsd stopped
 secret-tool lookup app kra-test; echo "exit $?"          # exit 2 (locked) — NOT 1
 kra unlock                                               # approve again
 ```
@@ -248,7 +277,8 @@ While the keyring is locked, `cf` commands fail with a keyring error and leave `
 | Symptom | Cause / fix |
 |---|---|
 | `unlock request refused (403 not authorized); server sees this machine as X` | Wrong IP in `MACHINES` (use X), unknown machine name, or the keys don't match `MACHINES`. Did you redeploy after editing? |
-| `401` | The VPS clock is off by more than 60 s. Check `timedatectl`. |
+| `401 timestamp outside allowed skew` | The VPS clock is off by more than 60 s. Check `timedatectl`. |
+| `401 nonce already used` | The same signed request reached the server twice: a replay, or a proxy retrying it. `kra` uses a fresh nonce for every request, so just run it again. If it keeps happening, find out who else is sending the request. |
 | `503 … not configured` | `KEYRING_SECRET` (or the login variables) are missing or shorter than 32 characters, or you didn't redeploy. |
 | `unlock expired` / request not found on the dashboard | No approval within 120 s, or Vercel's Runtime Cache evicted it. Run `kra unlock` again. |
 | `secretsd exited before reading the key` | See `~/.local/share/kra/secretsd.log`. Usually a missing Python package, or the database was made with a different key (rotated `KEYRING_SECRET`, or a different machine name). |

@@ -5,7 +5,7 @@ import {
   deriveKeyringSecret, keyId, randomB64u, requestCode, seal, signingInput, verifySignature, b64u,
   type ResultBody, type ResultPlaintext, type UnlockAccepted, type UnlockBody,
 } from './protocol.js';
-import { addRecent, claimCollection, getRequest, putRequest } from './store.js';
+import { addRecent, claimCollection, claimNonce, getRequest, putRequest } from './store.js';
 
 // Machine-facing API. Every request is signed by the machine's Ed25519 key (see PROTOCOL.md).
 export const api = new Hono();
@@ -16,7 +16,12 @@ const fail = (status: number, error: string, extra: Record<string, unknown> = {}
 
 type Verified<T> = { body: T; machine: string; ip: string } | { error: Response };
 
-/** Checks machine, source IP, clock skew and signature. Nonces are not tracked (replay window = clock skew). */
+// A signed request is accepted while |now - ts| <= skew, i.e. for at most 2 x skew after it is first
+// seen (ts may be up to `skew` in the future). Remember nonces a bit longer than that.
+const NONCE_TTL_S = Math.ceil((2 * MAX_CLOCK_SKEW_MS) / 1000) + 60;
+const NONCE_RE = /^[A-Za-z0-9_-]{16,64}$/;
+
+/** Checks machine, source IP, clock skew, signature, then that the nonce is fresh (best-effort, see store.ts). */
 async function verify<T extends { v: number; machine: string; ts: number; nonce: string }>(c: Context): Promise<Verified<T>> {
   const raw = await c.req.text();
   if (raw.length > 4096) return { error: fail(413, 'body too large') };
@@ -29,6 +34,7 @@ async function verify<T extends { v: number; machine: string; ts: number; nonce:
   if (body?.v !== 1 || typeof body.machine !== 'string' || typeof body.ts !== 'number' || typeof body.nonce !== 'string') {
     return { error: fail(400, 'missing v/machine/ts/nonce') };
   }
+  if (!NONCE_RE.test(body.nonce)) return { error: fail(400, 'invalid nonce') };
   const m = machines(c)[body.machine];
   const ip = clientIp(c);
   // Same error for unknown machine, wrong IP and bad signature, but tell the caller its IP (it's theirs anyway).
@@ -39,6 +45,8 @@ async function verify<T extends { v: number; machine: string; ts: number; nonce:
   const sig = c.req.header('x-kra-signature') ?? '';
   const ok = await verifySignature(m.sig, sig, await signingInput(c.req.method, new URL(c.req.url).pathname, raw));
   if (!ok) return denied();
+  // Only after the signature check, so unauthenticated callers can't fill the cache.
+  if (!(await claimNonce(body.machine, body.nonce, NONCE_TTL_S))) return { error: fail(401, 'nonce already used') };
   return { body, machine: body.machine, ip };
 }
 

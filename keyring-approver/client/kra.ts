@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // kra: VPS-side client for keyring-approver. Runs with plain Node (>= 22.18, type stripping).
 //
-//   kra init <machine-name> --server https://...   create machine keys + config, print the MACHINES entry
+//   kra init <machine-name> --server https://... [--ip <public IPv4>]
+//                                                   create machine keys + config, print the MACHINES entry
 //   kra fetch [--name login]                        request an unlock, wait for approval, print the
 //                                                   keyring secret (standard base64) on stdout
 //   kra unlock [--name login] [--minutes N]         fetch (one approval) and start secretsd with it;
@@ -57,6 +58,8 @@ async function init() {
   const server = arg('server');
   if (!machine || !NAME_RE.test(machine)) die('usage: kra init <machine-name> --server https://...');
   if (!server || !/^https?:\/\/[^/]+$/.test(server)) die('--server must be an origin like https://example.vercel.app');
+  const ip = arg('ip');
+  if (ip !== undefined && !/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) die('--ip must be an IPv4 address like 203.0.113.7');
   if (existsSync(CONFIG)) die(`${CONFIG} already exists; refusing to replace machine keys`);
   const sig = (await subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify'])) as CryptoKeyPair;
   const encKp = (await subtle.generateKey({ name: 'X25519' }, true, ['deriveBits'])) as CryptoKeyPair;
@@ -67,8 +70,8 @@ async function init() {
     encPriv: await raw(encKp.privateKey, 'pkcs8'), encPub: await raw(encKp.publicKey, 'raw'),
   };
   writePrivateFile(CONFIG, JSON.stringify(cfg, null, 2) + '\n');
-  say(`Created ${CONFIG} (mode 600). Public part for the server's MACHINES env var (add this machine's IP):`);
-  process.stdout.write(JSON.stringify({ [machine]: { sig: cfg.sigPub, enc: cfg.encPub, ips: ['<this machine public IP>'] } }) + '\n');
+  say(`Created ${CONFIG} (mode 600). Public part for the server's MACHINES env var${ip ? '' : ' (no --ip given: fill in "ips" before using it)'}:`);
+  process.stdout.write(JSON.stringify({ [machine]: { sig: cfg.sigPub, enc: cfg.encPub, ips: ip ? [ip] : [] } }) + '\n');
 }
 
 function loadConfig(): Config {
@@ -285,4 +288,4 @@ else if (cmd === 'fetch') await fetchCmd();
 else if (cmd === 'unlock') await unlockCmd();
 else if (cmd === 'lock') lockCmd();
 else if (cmd === 'status') statusCmd();
-else die('usage: kra init <machine> --server <origin> | fetch | unlock [--minutes N] | lock | status   [--name <keyring>]', 64);
+else die('usage: kra init <machine> --server <origin> [--ip <IPv4>] | fetch | unlock [--minutes N] | lock | status   [--name <keyring>]', 64);

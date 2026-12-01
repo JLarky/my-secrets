@@ -14,7 +14,7 @@ It's a small Hono app on Vercel, out of reach of the VPS's Cloudflare token. The
 
 Quick reference:
 - Vercel: Root Directory `keyring-approver`, Production-only env vars `ADMIN_PASSWORD_HASH`, `SESSION_SECRET`, `KEYRING_SECRET` (all **Sensitive**) and `MACHINES` (public keys + IPs from `kra init`).
-- VPS: `kra init <machine> --server https://<app>.vercel.app` once, then `kra unlock` (approve on your phone), `kra status`, `kra lock`.
+- VPS: `kra init <machine> --server https://<app>.vercel.app --ip <public IPv4>` once, then `kra unlock` (approve on your phone), `kra status`, `kra lock`.
 - The VPS must not be able to deploy this app (no Vercel token, no push access to the deploying repo, or deploys done by hand).
 
 ## Known trade-offs
