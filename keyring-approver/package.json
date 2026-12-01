@@ -1,0 +1,26 @@
+{
+  "name": "keyring-approver",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch scripts/dev.ts",
+    "typecheck": "tsc --noEmit",
+    "hash-password": "node scripts/hash-password.mjs",
+    "build:client": "esbuild src/client/hash.ts --bundle --format=esm --minify --target=es2022 --legal-comments=none --outfile=public/hash.js"
+  },
+  "engines": {
+    "node": "24.x"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.4.0",
+    "hono": "^4.13.23"
+  },
+  "devDependencies": {
+    "@hono/node-server": "^2.1.11",
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}
