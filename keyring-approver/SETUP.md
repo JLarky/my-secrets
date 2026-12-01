@@ -105,12 +105,15 @@ sudo apt install git dbus-user-session dbus-bin libsecret-tools \
 
 You also need **Node ≥ 22.18**, because the client is TypeScript run directly through Node's type stripping and uses WebCrypto Ed25519/X25519. Any install method works; the reference VPS has Node in `~/.local/node`. The client needs **no** `npm install`.
 
-### 2.2 Make sure there's a session bus without a desktop
+### 2.2 Make sure there's a session bus and a user manager without a desktop
 
 ```sh
-sudo loginctl enable-linger "$USER"   # user services and /run/user/$UID/bus survive logout
+sudo loginctl enable-linger "$USER"   # your systemd user manager and /run/user/$UID/bus run from boot, not just while logged in
 echo "$DBUS_SESSION_BUS_ADDRESS"      # expect unix:path=/run/user/<uid>/bus (log in again if empty)
+systemctl --user is-system-running    # expect running (degraded is fine)
 ```
+
+`kra unlock` starts secretsd as a systemd **user unit**. Lingering is what keeps that unit alive after you log out, until reboot.
 
 ### 2.3 Get the client and secretsd
 
@@ -202,7 +205,8 @@ Later unlocks skip the two "creat…" lines.
 
 - Verifies the result, decrypts the 32-byte secret, and hands it to secretsd through a private FIFO in `$XDG_RUNTIME_DIR/kra`. The secret never goes to disk or onto a command line.
 - On first use, creates `~/.local/share/kra/keyring-login.db` (mode 600) with the keyring key as its master key. This happens under the same single approval.
-- Starts secretsd on the session bus, detached, and logs to `~/.local/share/kra/secretsd.log`.
+- Starts secretsd as the systemd user unit `kra-secretsd-login`, which logs to `~/.local/share/kra/secretsd.log`. Because it's a unit and not a child process, it keeps running when the shell, SSH session or agent that ran `kra unlock` ends. A plain background process would be killed along with that session's scope.
+- With `--minutes N`, the unit gets `RuntimeMaxSec`, so systemd stops it (locks the keyring) when the window ends.
 
 **Without a terminal (agents, scripts).** `kra unlock` blocks while it waits for approval, so whoever runs it has to read the code out while it's still waiting. Run it detached and read the code from a log:
 
@@ -225,7 +229,7 @@ secret-tool clear app kra-test
 secret-tool lookup app kra-test; echo "exit $?"          # exit 1 (not found, daemon up)
 stat -c %a ~/.local/share/kra/keyring-login.db ~/.local/share/kra/secretsd.log   # 600 600
 kra lock
-pgrep -fa 'python3 -m secretsd' || echo "secretsd stopped"   # secretsd stopped
+systemctl --user is-active kra-secretsd-login             # inactive
 secret-tool lookup app kra-test; echo "exit $?"          # exit 2 (locked) — NOT 1
 kra unlock                                               # approve again
 ```
@@ -283,6 +287,8 @@ While the keyring is locked, `cf` commands fail with a keyring error and leave `
 | `unlock expired` / request not found on the dashboard | No approval within 120 s, or Vercel's Runtime Cache evicted it. Run `kra unlock` again. |
 | `secretsd exited before reading the key` | See `~/.local/share/kra/secretsd.log`. Usually a missing Python package, or the database was made with a different key (rotated `KEYRING_ROOT_KEY`, or a different machine name). Compare the keyring key id printed by `kra unlock` with earlier runs. |
 | `already unlocked (by another secret service)` | gnome-keyring or similar owns `org.freedesktop.secrets`. Stop or remove it; only one Secret Service can run. |
+| Keyring locks by itself without a reboot | Something stopped `kra-secretsd-login`. Check `journalctl --user -u kra-secretsd-login` and the log file. Make sure lingering is on (step 2.2); without it, the user manager and every unit stop when your last session ends. |
+| `could not start secretsd as a systemd user unit` | `systemctl --user` can't reach your user manager. Check step 2.2 and that `XDG_RUNTIME_DIR` is `/run/user/<uid>`. |
 | `secret-tool` says the daemon isn't running, but `kra status` says unlocked | The command isn't using your session bus (e.g. under `sudo`, or `DBUS_SESSION_BUS_ADDRESS` is unset). Run it as the keyring's user in a normal login shell. |
 
 ## Never commit

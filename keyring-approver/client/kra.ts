@@ -10,7 +10,7 @@
 //
 // Status and the code to match go to the terminal (stderr and /dev/tty), never stdout.
 // Exit codes: 0 ok, 2 denied/expired/failed. Never prints private keys or the keyring key.
-import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -154,19 +154,24 @@ function keyringName() {
 // ---------- local keyring daemon (secretsd) ----------
 // Unlocked = secretsd running on the session bus with the keyring key as its master key.
 // Locked = not running. By default it stays unlocked until it is stopped (`kra lock`) or the
-// machine reboots (nothing restarts it). With --minutes N it runs under `timeout` and locks itself.
+// machine reboots (nothing restarts it). With --minutes N systemd stops it after N minutes.
 
 const DATA_DIR = process.env.KRA_DATA_DIR ?? join(process.env.XDG_DATA_HOME ?? join(homedir(), '.local/share'), 'kra');
 const SECRETSD_SRC = join(DATA_DIR, 'secretsd');
-const RUN_DIR = join(process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid?.()}`, 'kra');
+const RUN_DIR = process.env.KRA_RUN_DIR ?? join(process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid?.()}`, 'kra');
 const STATE = join(RUN_DIR, 'state.json');
 const CLIENT_DIR = dirname(fileURLToPath(import.meta.url));
 const dbPath = (name: string) => join(DATA_DIR, `keyring-${name}.db`);
 
 /** unlockUntil null = until `kra lock` or reboot. */
-type State = { name: string; pid: number; unlockUntil: number | null };
+type State = { name: string; unit: string; unlockUntil: number | null };
 const untilText = (st: State) =>
   st.unlockUntil ? `until ${new Date(st.unlockUntil).toISOString()}` : 'until reboot or `kra lock`';
+// secretsd runs as a transient systemd *user* unit, not as our child. A child would stay in the
+// caller's cgroup (an SSH session, an agent's scope…) and be killed with it; the user manager
+// keeps running until reboot (with lingering on), so the unit does too.
+const unitName = (name: string) => `kra-secretsd-${name}`;
+const unitActive = (unit: string) => spawnSync('systemctl', ['--user', 'is-active', '--quiet', unit]).status === 0;
 
 function daemonUp(): boolean {
   const r = spawnSync('dbus-send', ['--session', '--print-reply', '--dest=org.freedesktop.DBus', '/',
@@ -186,9 +191,7 @@ function readState(): State | null {
  * Hands the key to one reader through a private FIFO (mode 600 in XDG_RUNTIME_DIR), so it never
  * touches disk or a command line. Waits for the reader to open the pipe (non-blocking retries).
  */
-async function serveKeyOnce(fifo: string, keyB64: string, reader: ChildProcess, what: string, timeoutMs = 20_000) {
-  let exited = false;
-  reader.once('exit', () => (exited = true));
+async function serveKeyOnce(fifo: string, keyB64: string, alive: () => boolean, what: string, timeoutMs = 20_000) {
   const until = Date.now() + timeoutMs;
   for (;;) {
     try {
@@ -198,7 +201,7 @@ async function serveKeyOnce(fifo: string, keyB64: string, reader: ChildProcess, 
       return;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'ENXIO') throw e;
-      if (exited) die(`${what} exited before reading the key; see ${join(DATA_DIR, 'secretsd.log')}`);
+      if (!alive()) die(`${what} exited before reading the key; see ${join(DATA_DIR, 'secretsd.log')}`);
       if (Date.now() > until) die(`${what} never read the key`);
       await new Promise((r) => setTimeout(r, 100));
     }
@@ -212,8 +215,12 @@ async function unlockCmd() {
     return say(`kra: already unlocked${st ? ` (keyring "${st.name}" ${untilText(st)})` : ' (by another secret service)'}`);
   }
   if (!existsSync(join(SECRETSD_SRC, 'secretsd', '__main__.py'))) die(`secretsd not installed at ${SECRETSD_SRC}`);
+  const bus = process.env.DBUS_SESSION_BUS_ADDRESS;
+  if (!bus) die('DBUS_SESSION_BUS_ADDRESS is not set (no session bus)');
   const minutes = Number(arg('minutes') ?? 0); // optional auto-lock window
   if (!Number.isFinite(minutes) || minutes < 0) die('--minutes must be a positive number');
+  const unit = unitName(name);
+  if (unitActive(unit)) die(`${unit} is running but not on this session bus; run \`kra lock --name ${name}\` first`);
 
   const keyringKey = await requestKeyringKey(name);
   const keyB64 = Buffer.from(keyringKey).toString('base64');
@@ -230,22 +237,27 @@ async function unlockCmd() {
       const init = spawn('python3', ['-I', join(CLIENT_DIR, 'secretsd-init-db.py'), SECRETSD_SRC, dbPath(name), `file:${fifo}`], {
         stdio: ['ignore', 'inherit', 'inherit'],
       });
-      const done = new Promise<number | null>((r) => init.on('exit', r));
-      await serveKeyOnce(fifo, keyB64, init, 'database setup');
-      const code = await done;
-      if (code !== 0) die('creating the keyring database failed');
+      let running = true;
+      const done = new Promise<number | null>((r) => init.on('exit', (code) => ((running = false), r(code))));
+      await serveKeyOnce(fifo, keyB64, () => running, 'database setup');
+      if ((await done) !== 0) die('creating the keyring database failed');
     }
 
-    const log = openSync(join(DATA_DIR, 'secretsd.log'), 'a', 0o600);
-    const secretsd = ['python3', '-m', 'secretsd', '-F', '-d', dbPath(name), '-k', `file:${fifo}`];
-    // With a window, `timeout` ends secretsd (= locks the keyring) when it's over.
-    const argv = unlockUntil ? ['timeout', '--signal=TERM', String(Math.max(1, Math.floor((unlockUntil - Date.now()) / 1000))), ...secretsd] : secretsd;
-    const d = spawn(argv[0], argv.slice(1), { cwd: SECRETSD_SRC, detached: true, stdio: ['ignore', log, log] });
-    d.unref();
-    await serveKeyOnce(fifo, keyB64, d, 'secretsd');
+    const logPath = join(DATA_DIR, 'secretsd.log');
+    closeSync(openSync(logPath, 'a', 0o600));
+    const run = spawnSync('systemd-run', [
+      '--user', '--quiet', '--collect', `--unit=${unit}`, `--working-directory=${SECRETSD_SRC}`,
+      '-E', `DBUS_SESSION_BUS_ADDRESS=${bus}`,
+      '-p', `StandardOutput=append:${logPath}`, '-p', `StandardError=append:${logPath}`, '-p', 'LimitCORE=0',
+      // With a window, systemd stops the unit (= locks the keyring) when it's over.
+      ...(unlockUntil ? ['-p', `RuntimeMaxSec=${Math.max(1, Math.floor((unlockUntil - Date.now()) / 1000))}`] : []),
+      'python3', '-m', 'secretsd', '-F', '-d', dbPath(name), '-k', `file:${fifo}`,
+    ], { stdio: ['ignore', 'ignore', 'inherit'] });
+    if (run.status !== 0) die('could not start secretsd as a systemd user unit (is the user manager running? see SETUP.md 2.2)');
+    await serveKeyOnce(fifo, keyB64, () => unitActive(unit), 'secretsd');
     for (let i = 0; i < 50 && !daemonUp(); i++) await new Promise((r) => setTimeout(r, 200));
-    if (!daemonUp()) die(`secretsd did not start; see ${join(DATA_DIR, 'secretsd.log')}`);
-    const st: State = { name, pid: d.pid!, unlockUntil };
+    if (!daemonUp()) die(`secretsd did not start; see ${logPath}`);
+    const st: State = { name, unit, unlockUntil };
     writeFileSync(STATE, JSON.stringify(st), { mode: 0o600 });
     say(`kra: keyring "${name}" unlocked ${untilText(st)}${unlockUntil ? ' (auto-locks then; `kra lock` to lock now)' : ''}`);
   } finally {
@@ -255,12 +267,9 @@ async function unlockCmd() {
 
 function lockCmd() {
   const st = readState();
-  if (st) {
-    try {
-      process.kill(st.pid, 'SIGTERM'); // secretsd itself, or `timeout`, which forwards it
-    } catch {}
-    rmSync(STATE, { force: true });
-  }
+  const unit = st?.unit ?? unitName(keyringName());
+  spawnSync('systemctl', ['--user', 'stop', unit]);
+  rmSync(STATE, { force: true });
   for (let i = 0; i < 25 && daemonUp(); i++) spawnSync('sleep', ['0.2']);
   if (daemonUp()) die('keyring still unlocked (a secret service not started by kra is running)');
   say('kra: locked');
@@ -270,7 +279,7 @@ function statusCmd() {
   const up = daemonUp();
   const st = readState();
   if (!up) return say('kra: locked');
-  say(st ? `kra: keyring "${st.name}" unlocked ${untilText(st)}` : 'kra: a secret service is running, but not one started by kra');
+  say(st && unitActive(st.unit) ? `kra: keyring "${st.name}" unlocked ${untilText(st)}` : 'kra: a secret service is running, but not one started by kra');
 }
 
 const cmd = process.argv[2];
