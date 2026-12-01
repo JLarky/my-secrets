@@ -1,7 +1,7 @@
 import { type Context, Hono } from 'hono';
 import { appEnv, clientIp, machines } from './env.js';
 import {
-  MAX_CLOCK_SKEW_MS, NAME_RE, REQUEST_TTL_MS, UNLOCK_WINDOW_MS,
+  MAX_CLOCK_SKEW_MS, NAME_RE, REQUEST_TTL_MS,
   deriveKeyringKey, rootKeyId, randomB64u, requestCode, seal, signingInput, verifySignature, b64u,
   type ResultBody, type ResultPlaintext, type UnlockAccepted, type UnlockBody,
 } from './protocol.js';
@@ -92,7 +92,7 @@ api.post('/unlock/:id/result', async (c) => {
   const keyringKey = await deriveKeyringKey(env.KEYRING_ROOT_KEY, r.machine, r.name);
   const plaintext: ResultPlaintext = {
     v: 1, id, machine: r.machine, scope: 'keyring', name: r.name, rootKeyId: await rootKeyId(env.KEYRING_ROOT_KEY),
-    keyringKey: b64u(keyringKey), unlockUntil: Date.now() + UNLOCK_WINDOW_MS,
+    keyringKey: b64u(keyringKey),
   };
   keyringKey.fill(0);
   const sealed = await seal(machines(c)[r.machine].enc, { id, machine: r.machine, name: r.name }, JSON.stringify(plaintext));

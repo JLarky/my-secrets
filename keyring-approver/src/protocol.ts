@@ -5,7 +5,6 @@
 export const PROTOCOL = 'kra-v1';
 export const MAX_CLOCK_SKEW_MS = 60_000;
 export const REQUEST_TTL_MS = 120_000;
-export const UNLOCK_WINDOW_MS = 60 * 60_000;
 
 /** Bytes backed by a plain ArrayBuffer (what WebCrypto's BufferSource type wants). */
 type Bytes = Uint8Array<ArrayBuffer>;
@@ -77,7 +76,7 @@ export function deriveKeyringKey(rootKey: string, machine: string, name: string)
 }
 
 /** Root key id: the same for every machine; changes only when the root key is rotated. */
-export const rootKeyId = async (rootKey: string) => hex(await sha256(enc.encode(`kra-kid\n${rootKey}`))).slice(0, 8);
+export const rootKeyId = async (rootKey: string) => hex(await sha256(enc.encode(`kra-root-key-id\n${rootKey}`))).slice(0, 8);
 
 /** Keyring key id: differs per machine and keyring name. Computed by the client from the key it received. */
 export const keyringKeyId = async (keyringKey: Bytes) =>
@@ -127,7 +126,7 @@ export type UnlockBody = { v: 1; machine: string; ts: number; nonce: string; sco
 export type ResultBody = { v: 1; machine: string; ts: number; nonce: string; id: string };
 export type UnlockAccepted = { id: string; code: string; approveUrl: string; expiresAt: number; clientIp: string };
 export type ResultPlaintext = {
-  v: 1; id: string; machine: string; scope: 'keyring'; name: string; rootKeyId: string; keyringKey: string; unlockUntil: number;
+  v: 1; id: string; machine: string; scope: 'keyring'; name: string; rootKeyId: string; keyringKey: string;
 };
 
 export const NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;

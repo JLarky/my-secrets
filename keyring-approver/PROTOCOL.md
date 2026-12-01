@@ -31,7 +31,7 @@ Reference implementation: [`src/protocol.ts`](src/protocol.ts) (shared), [`src/a
 ## Key derivation (server)
 - **Root key:** `KEYRING_ROOT_KEY`, a Vercel env var. It never leaves the server.
 - **Keyring key:** `HKDF-SHA256(ikm = root key, salt = "kra/keyring/v1", info = machine ‖ 0x00 ‖ name)`, 32 bytes. It is stable, stored nowhere, and different for each machine and keyring name. Rotating the root key changes every keyring key, which is the "reset access" switch.
-- **Root key id:** `hex(SHA-256("kra-kid\n" + root key))[0..8]`. It is the same for every machine and lets a client notice a rotation.
+- **Root key id:** `hex(SHA-256("kra-root-key-id\n" + root key))[0..8]`. It is the same for every machine and lets a client notice a rotation.
 - **Keyring key id:** `hex(SHA-256("kra-keyring-key-id\n" ‖ keyring key))[0..8]`. The client computes it from the key it received; it differs per machine and keyring name.
 - The keyring key depends on the machine *name*, not its keys. A machine re-registered under the same name (for example after losing `machine.json`) gets the same keyring key.
 
@@ -41,7 +41,7 @@ Reference implementation: [`src/protocol.ts`](src/protocol.ts) (shared), [`src/a
 3. `key = HKDF-SHA256(ikm = shared, salt = id, info = "kra-v1 keyring <machine> <name>\n" ‖ epk ‖ machine.enc)`.
 4. `ct = AES-256-GCM(key, iv (12 random bytes), aad = id)`.
 
-The plaintext is JSON `{v, id, machine, scope, name, rootKeyId, keyringKey (b64url), unlockUntil}`. The client checks `id`, `machine`, `scope` and `name` against its own request.
+The plaintext is JSON `{v, id, machine, scope, name, rootKeyId, keyringKey (b64url)}`. The client checks `id`, `machine`, `scope` and `name` against its own request.
 
 ## Storage
 Pending requests live in Vercel's Runtime Cache: regional, shared by all instances, with a TTL of about 10 min. Entries can be evicted, so the client should simply retry.
@@ -49,6 +49,6 @@ The cache holds metadata and used nonces only, never secrets. It has no atomic s
 
 ## VPS side (`keyring` scope)
 - **secretsd** is the Secret Service daemon, and its master key **is** the keyring key. Running means unlocked; stopped means locked.
-- `kra unlock` makes one request and hands the keyring key to secretsd through a mode-600 FIFO (`-k file:<fifo>`). `client/kra-key.sh` is the alternative `-k exec:` source, for secretsd started by something else.
+- `kra unlock` makes one request and hands the keyring key to secretsd through a mode-600 FIFO (`-k file:<fifo>`).
 - `client/secretsd-init-db.py` creates its database once with the keyring key as master key (run by `kra unlock` on first use), because secretsd would otherwise generate a random key of its own.
 - `client/secret-tool` is a wrapper that `cf` must use. Stock `secret-tool` exits 1 even when the daemon is down, and `cf` reads exit 1 as "no key, create one", which overwrites its credentials. The wrapper exits 2 for every failure except a genuinely missing item.

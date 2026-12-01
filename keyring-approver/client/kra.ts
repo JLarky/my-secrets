@@ -3,15 +3,13 @@
 //
 //   kra init <machine-name> --server https://... [--ip <public IPv4>]
 //                                                   create machine keys + config, print the MACHINES entry
-//   kra fetch [--name login]                        request an unlock, wait for approval, print the
-//                                                   keyring key (standard base64) on stdout
-//   kra unlock [--name login] [--minutes N]         fetch (one approval) and start secretsd with it;
+//   kra unlock [--name login] [--minutes N]         request the keyring key (one approval) and start secretsd with it;
 //                                                   creates the keyring DB on first use; stays unlocked
 //                                                   until `kra lock` or reboot, or N minutes if given
 //   kra lock | kra status
 //
 // Status and the code to match go to the terminal (stderr and /dev/tty), never stdout.
-// Exit codes: 0 ok, 2 denied/expired/failed. Never prints private keys or the keyring key except to stdout of `fetch`.
+// Exit codes: 0 ok, 2 denied/expired/failed. Never prints private keys or the keyring key.
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -99,7 +97,7 @@ async function signedPost<T>(cfg: Config, key: CryptoKey, path: string, body: ob
 }
 
 /** Full request → approval → decrypt flow. Returns the 32-byte keyring key (caller must wipe it). */
-async function requestKeyringKey(name: string): Promise<{ keyringKey: Uint8Array; unlockUntil: number }> {
+async function requestKeyringKey(name: string): Promise<Uint8Array> {
   const cfg = loadConfig();
   const sigKey = await subtle.importKey('pkcs8', unb64u(cfg.sigPriv), { name: 'Ed25519' }, false, ['sign']);
   const encKey = await subtle.importKey('pkcs8', unb64u(cfg.encPriv), { name: 'X25519' }, false, ['deriveBits']);
@@ -142,7 +140,7 @@ async function requestKeyringKey(name: string): Promise<{ keyringKey: Uint8Array
     const keyringKey = unb64u(plain.keyringKey);
     if (keyringKey.length !== 32) die('keyring key has the wrong length');
     say(`kra: approved (root key ${plain.rootKeyId}, keyring key ${await keyringKeyId(keyringKey)})`);
-    return { keyringKey, unlockUntil: plain.unlockUntil };
+    return keyringKey;
   }
   die('timed out waiting for approval');
 }
@@ -153,17 +151,10 @@ function keyringName() {
   return name;
 }
 
-async function fetchCmd() {
-  const { keyringKey } = await requestKeyringKey(keyringName());
-  process.stdout.write(Buffer.from(keyringKey).toString('base64') + '\n'); // secretsd expects standard base64
-  keyringKey.fill(0);
-}
-
 // ---------- local keyring daemon (secretsd) ----------
 // Unlocked = secretsd running on the session bus with the keyring key as its master key.
 // Locked = not running. By default it stays unlocked until it is stopped (`kra lock`) or the
 // machine reboots (nothing restarts it). With --minutes N it runs under `timeout` and locks itself.
-// The server's `unlockUntil` is advisory and only shown; the local choice decides.
 
 const DATA_DIR = process.env.KRA_DATA_DIR ?? join(process.env.XDG_DATA_HOME ?? join(homedir(), '.local/share'), 'kra');
 const SECRETSD_SRC = join(DATA_DIR, 'secretsd');
@@ -224,7 +215,7 @@ async function unlockCmd() {
   const minutes = Number(arg('minutes') ?? 0); // optional auto-lock window
   if (!Number.isFinite(minutes) || minutes < 0) die('--minutes must be a positive number');
 
-  const { keyringKey } = await requestKeyringKey(name);
+  const keyringKey = await requestKeyringKey(name);
   const keyB64 = Buffer.from(keyringKey).toString('base64');
   keyringKey.fill(0);
   const unlockUntil = minutes > 0 ? Date.now() + minutes * 60_000 : null;
@@ -284,8 +275,7 @@ function statusCmd() {
 
 const cmd = process.argv[2];
 if (cmd === 'init') await init();
-else if (cmd === 'fetch') await fetchCmd();
 else if (cmd === 'unlock') await unlockCmd();
 else if (cmd === 'lock') lockCmd();
 else if (cmd === 'status') statusCmd();
-else die('usage: kra init <machine> --server <origin> [--ip <IPv4>] | fetch | unlock [--minutes N] | lock | status   [--name <keyring>]', 64);
+else die('usage: kra init <machine> --server <origin> [--ip <IPv4>] | unlock [--minutes N] | lock | status   [--name <keyring>]', 64);

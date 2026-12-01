@@ -1,7 +1,7 @@
 # One-time bootstrap: create a secretsd database whose master key is the keyring key from the server.
 # secretsd normally generates a random master key on first run and saves it via the
 # key source; here the first generate_key() call returns our key and saving is skipped.
-# Usage: python3 -I secretsd-init-db.py <secretsd-src-dir> <db-path> "exec:/path/to/kra-key.sh"
+# Usage (run by `kra unlock` on first use): python3 -I secretsd-init-db.py <secretsd-src-dir> <db-path> <secretsd key source, e.g. file:/run/user/$UID/kra/key.fifo>
 import base64, os, sys
 
 src, db_path, key_source = sys.argv[1:4]

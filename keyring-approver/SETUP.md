@@ -256,13 +256,10 @@ While the keyring is locked, `cf` commands fail with a keyring error and leave `
 | `kra unlock` | one approval → unlocked **until `kra lock` or reboot** |
 | `kra unlock --minutes 60` | same, but locks itself after 60 minutes |
 | `kra lock` | stops secretsd; the keyring is locked again |
-| `kra fetch` | prints the raw keyring key (base64) to stdout, for scripting. Avoid it unless you need it. |
 | `--name <keyring>` | works with all of the above (default `login`); each name has its own database and keyring key |
 
 - **After a reboot the keyring is locked** and nothing unlocks it automatically. Run `kra unlock` and approve.
 - **Unlocked means unlocked.** While secretsd runs, any process running as your user can read every item. The approval guards *unlocking*, not individual reads.
-
-`client/kra-key.sh` is an alternative to `kra unlock`. It's a secretsd `-k exec:` key source, for when secretsd is started some other way, such as a systemd unit or D-Bus activation. Every start then asks for an approval.
 
 ## Rotation and recovery
 
