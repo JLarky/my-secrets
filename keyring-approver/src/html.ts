@@ -6,7 +6,8 @@ export const esc = (v: unknown) => String(v).replace(/[&<>"']/g, (ch) => ESC[ch]
 export const SECURITY_HEADERS = {
   'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
   'X-Content-Type-Options': 'nosniff',
-  'Referrer-Policy': 'no-referrer',
+  // same-origin, not no-referrer: no-referrer makes Chrome send `Origin: null` on form posts.
+  'Referrer-Policy': 'same-origin',
   'Cache-Control': 'no-store',
 };
 

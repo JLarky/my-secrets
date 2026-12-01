@@ -36,12 +36,17 @@ export function endSession(c: Context) {
   deleteCookie(c, COOKIE, { prefix: 'host', secure: true, path: '/' });
 }
 
-/** Rejects cross-site form posts. SameSite=Strict already withholds the cookie; this is a second check. */
+/**
+ * Rejects cross-site form posts. SameSite=Strict already withholds the cookie; this is a second check.
+ * Sec-Fetch-Site (sent by all current browsers) decides when present. Origin is only a fallback:
+ * browsers send `Origin: null` in some cases (e.g. under strict referrer policies), so it can't be primary.
+ */
 export async function sameOrigin(c: Context, next: Next) {
-  const origin = c.req.header('Origin');
   const site = c.req.header('Sec-Fetch-Site');
-  if ((origin && origin !== new URL(c.req.url).origin) || (!origin && site && site !== 'same-origin')) {
-    return c.text('Cross-origin request refused', 403);
-  }
+  const origin = c.req.header('Origin');
+  const allowed = site
+    ? site === 'same-origin'
+    : !origin || (origin !== 'null' && new URL(origin).host === (c.req.header('Host') ?? new URL(c.req.url).host));
+  if (!allowed) return c.text('Cross-origin request refused', 403);
   await next();
 }
